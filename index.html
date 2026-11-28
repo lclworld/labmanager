@@ -3012,9 +3012,20 @@ function wireRecordModal(type, rec) {
     const newStatus = document.getElementById("editStatus").value;
     if (type === "task") {
       const patch = { status: newStatus };
+      const wasOpen = rec.status !== "Completed" && rec.status !== "Cancelled";
+      const nowClosed = newStatus === "Completed" || newStatus === "Cancelled";
       applyLocalPatch("tasks", "taskId", rec.taskId, patch);
       enqueue("updateTask", { taskId: rec.taskId, updatedBy: currentWorker, tier: currentTier, patch: patch });
       renderTasks(); renderDashboard();
+      // flagDirectorForTask() pages Manager Attention as its OWN separate
+      // record — finishing or cancelling the task it was about doesn't
+      // touch that record on its own, so it sat open forever even once
+      // there was nothing left to review. Closing the task is enough to
+      // close the concern; resolveDirectorAttentionForProduction() is a
+      // no-op if there was never an open one.
+      if (rec.directorAttentionFlag && wasOpen && nowClosed) {
+        resolveDirectorAttentionForProduction(rec.taskId, "Auto-resolved — task marked " + newStatus + ".");
+      }
     } else if (type === "event") {
       const patch = { status: newStatus };
       applyLocalPatch("calendarEvents", "eventId", rec.eventId, patch);
@@ -3146,6 +3157,13 @@ function wireRecordModal(type, rec) {
       applyLocalPatch("purchases", "purchaseId", rec.purchaseId, patch);
       enqueue("updatePurchase", { purchaseId: rec.purchaseId, updatedBy: currentWorker, tier: currentTier, patch: patch });
       renderPurchasing(); renderDashboard();
+      // flagDirectorForPurchaseApproval() sent this purchase's own queue
+      // entry to Manager Attention. Approving THERE already resolves it
+      // (see the "attention" branch above) — but approving right here,
+      // on the purchase record itself, used to leave that same queue
+      // entry open forever, needing a separate manual close for a
+      // decision that was already made.
+      resolveDirectorAttentionForProduction(rec.purchaseId, "Auto-resolved — approved directly on the purchase record.");
       closeRecordModal();
     });
   }
@@ -3157,6 +3175,17 @@ function wireRecordModal(type, rec) {
       const idKey = RECORD_ID_KEYS[type];
       applyLocalPatch(RECORD_ARRAY_KEYS[type], idKey, rec[idKey], patch);
       enqueue("archiveRecord", { recordType: type, id: rec[idKey], archived: willArchive, updatedBy: currentWorker, tier: currentTier });
+      // Archiving puts a record away for good — an attention entry still
+      // open against it (a review nobody got to before it was archived)
+      // would otherwise sit in the queue referencing something that's
+      // already gone, with nothing left to do about it.
+      if (willArchive && type !== "attention") {
+        resolveDirectorAttentionForProduction(rec[idKey], "Auto-resolved — the record was archived.");
+        if (type === "production") {
+          resolveDirectorAttentionForProduction(rec[idKey] + "-qc", "Auto-resolved — the record was archived.");
+          resolveDirectorAttentionForProduction(rec[idKey] + "-review", "Auto-resolved — the record was archived.");
+        }
+      }
       renderAll();
       closeRecordModal();
     });
