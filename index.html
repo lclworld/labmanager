@@ -1154,7 +1154,7 @@ function renderDashboard() {
   const openPurchases = (cache.purchases || []).filter(p => notArchived(p) && p.status !== "Completed" && p.status !== "Rejected");
   set("statPurchases", openPurchases.length);
   const lateArrivals = openPurchases.filter(p => p.expectedArrival && p.expectedArrival < today && p.status !== "Received").length;
-  const unpaid = openPurchases.filter(p => p.ordered === "Yes" && p.paid !== "Yes").length;
+  const unpaid = openPurchases.filter(p => PURCHASE_ORDERED_STATUSES.includes(p.status) && p.paid !== "Yes").length;
   hint("purchasingHint", footnote([nOf(lateArrivals, "arrival overdue"), nOf(unpaid, "ordered, not paid")]
     .concat(countBy(openPurchases, p => (p.status || "Need Identified").toLowerCase(),
       ["pending approval", "need identified", "approved", "ordered", "paid", "awaiting supplier", "received"])), "No open purchases"));
@@ -1603,6 +1603,12 @@ function normalizeCommunication(c) {
 }
 const COMM_NEEDS_MANAGER = "Needs Manager Input";
 const COMM_DONE = "Done — No Action Needed";
+// Replaces the old separate "Ordered: Yes/No" flag on Purchases — a
+// purchase has been ordered once its Status reaches this stage or any
+// later one in the pipeline (Need Identified -> Pending Approval ->
+// Approved -> Ordered -> Paid -> Awaiting Supplier -> Received ->
+// Completed), so there's nothing left to track independently.
+const PURCHASE_ORDERED_STATUSES = ["Ordered", "Paid", "Awaiting Supplier", "Received", "Completed"];
 const COMM_TYPES = ["Needs Manager Input", "Follow-Up Needed", "Waiting For Their Reply", COMM_DONE];
 const LEGACY_COMM_NEEDS_MANAGER = "Waiting For Manager";
 function commNeedsManager(type) { return type === COMM_NEEDS_MANAGER || type === LEGACY_COMM_NEEDS_MANAGER; }
@@ -2981,7 +2987,7 @@ function buildRecordHtml(type, rec) {
     html += `<h3>${escapeHtml(rec.item)}</h3>`;
     html += kv("Supplier", rec.supplier) + kv("Category", rec.category) + kv("Quantity", fmtNum(rec.quantity)) + kv("Amount", fmtNum(rec.amount)) + kv("Expected Arrival", fmtDate(rec.expectedArrival)) + kv("Responsible Person", rec.responsiblePerson) + kv("Received", rec.received) + kv("Notes", rec.notes);
     html += `<label>Status</label><select id="editStatus">${["Need Identified", "Pending Approval", "Approved", "Ordered", "Paid", "Awaiting Supplier", "Received", "Completed", "Rejected"].map(s => `<option ${s === rec.status ? "selected" : ""}>${s}</option>`).join("")}</select>`;
-    html += `<div class="form-grid"><div><label>Ordered</label><select id="editOrdered">${["No", "Yes"].map(v => `<option ${v === rec.ordered ? "selected" : ""}>${v}</option>`).join("")}</select></div><div><label>Paid</label><select id="editPaid">${["No", "Yes"].map(v => `<option ${v === rec.paid ? "selected" : ""}>${v}</option>`).join("")}</select></div></div>`;
+    html += `<label>Paid</label><select id="editPaid">${["No", "Yes"].map(v => `<option ${v === rec.paid ? "selected" : ""}>${v}</option>`).join("")}</select>`;
     html += `<button class="btn primary" id="recordSaveBtn">Update Purchase</button>`;
     if (currentTier === "Manager" && rec.status === "Pending Approval") {
       html += `<div class="manager-only"><div class="mo-label">Manager Approval</div><button class="btn dark" id="approvePurchaseBtn">Approve Purchase</button></div>`;
@@ -3114,14 +3120,16 @@ function wireRecordModal(type, rec) {
       if (justDelivered) createFeedbackEmailTask(Object.assign({}, rec, patch));
       if (justReceived) markPurchaseReceivedFromDelivery(Object.assign({}, rec, patch));
     } else if (type === "purchase") {
-      const patch = { status: newStatus, ordered: document.getElementById("editOrdered").value, paid: document.getElementById("editPaid").value };
+      const patch = { status: newStatus, paid: document.getElementById("editPaid").value };
       // Status "Received"/"Completed" IS the fact the Received flag records —
       // this keeps the two from silently disagreeing when someone updates
       // status by hand instead of through the incoming-delivery automation
-      // above. Ordered/Paid stay manual: unlike Received, whether money has
-      // actually changed hands doesn't always track the status label (e.g.
-      // pay-on-delivery), so guessing that one from status could put a
-      // wrong "Paid: Yes" on a real purchase.
+      // above. "Ordered" used to be its own separate Yes/No flag too, but
+      // unlike Paid (money can change hands at any point regardless of
+      // status, e.g. pay-on-delivery) there's no real case where the
+      // status stage and an "is it ordered" flag disagree — it was pure
+      // redundancy with the Status dropdown's own "Ordered" stage, so it's
+      // gone; PURCHASE_ORDERED_STATUSES below is what now answers that.
       if ((newStatus === "Received" || newStatus === "Completed") && rec.received !== "Yes") patch.received = "Yes";
       const statusChangedTo = (target) => rec.status !== target && newStatus === target;
       // Ordered and Awaiting Supplier both mean "this is now incoming" — a
