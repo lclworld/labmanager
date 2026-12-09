@@ -322,6 +322,11 @@
         <div class="num" id="statDirectorAttention">—</div>
         <div class="hint" id="directorAttentionHint">Priority and overdue detail land in Phase 3.</div>
       </div>
+      <div class="stat warn" data-nav-screen="directorAttention" id="pipelineStat" style="display:none;">
+        <div class="stat-head"><div class="lbl">Client Pipeline</div></div>
+        <div class="num" id="statPipeline">—</div>
+        <div class="hint" id="pipelineHint"></div>
+      </div>
     </div>
 
     <h3 class="section-title">Production</h3>
@@ -480,6 +485,12 @@
   <!-- DIRECTOR ATTENTION -->
   <div class="screen" id="directorAttention">
     <h2 class="title">Manager Attention</h2>
+    <!-- Client Pipeline: items waiting on the Manager, read only from the
+         Client Pipeline app. Clears itself once she acts on it there. -->
+    <div id="pipelineFlagsWrap" style="display:none;">
+      <h3 class="section-title">From Client Pipeline</h3>
+      <div class="card"><div id="pipelineFlagsList"></div></div>
+    </div>
     <button class="btn primary" id="newAttentionBtn">Flag for Manager</button>
     <div class="card" id="attentionForm" style="display:none;">
       <label>What happened, and what's already been done?</label><textarea id="attnIssue" placeholder="Describe the situation and any steps already taken"></textarea>
@@ -1051,6 +1062,54 @@ window.addEventListener("offline", renderSyncStatus);
 setInterval(trySync, 60000);
 setInterval(() => { if (appUnlocked) syncInventory(); }, 120000);
 
+// ---------- Client Pipeline flags (Manager only, read only) ----------
+// The Client Pipeline app has its own Apps Script backend. OC only reads its
+// getWaiting feed: briefs to review, quotes to prepare, calls with no outcome,
+// and "Needs feedback" notes. Acting on them happens in the Pipeline app, and
+// they drop off here on the next refresh. Paste the Pipeline's Web App URL below.
+const PIPELINE_URL = "";
+const PIPELINE_APP = "https://lclworld.github.io/lcl-tools/pipeline/";
+const PIPELINE_KEY = "lcl_oc_pipeline_v1";
+async function loadPipelineFlags() {
+  if (!PIPELINE_URL || currentTier !== "Manager") { renderPipelineFlags(); return; }
+  try {
+    const res = await fetch(PIPELINE_URL + "?action=getWaiting&pin=" + encodeURIComponent(ADMIN_PIN), { cache: "no-store" });
+    const j = await res.json();
+    if (j.status === "ok") localStorage.setItem(PIPELINE_KEY, JSON.stringify({ items: j.items, at: new Date().toISOString() }));
+  } catch (e) { /* keep the last list; try again next round */ }
+  renderPipelineFlags();
+}
+function renderPipelineFlags() {
+  const wrap = document.getElementById("pipelineFlagsWrap");
+  const stat = document.getElementById("pipelineStat");
+  if (!wrap || !stat) return;
+  const show = !!PIPELINE_URL && currentTier === "Manager";
+  wrap.style.display = show ? "block" : "none";
+  stat.style.display = show ? "" : "none";
+  if (!show) return;
+  let data = { items: [] };
+  try { data = JSON.parse(localStorage.getItem(PIPELINE_KEY)) || data; } catch (e) {}
+  const items = data.items || [];
+  document.getElementById("statPipeline").textContent = items.length;
+  const old = items.filter(i => i.days >= 3).length;
+  document.getElementById("pipelineHint").textContent = items.length ? (old ? old + " waiting 3+ days" : "Waiting on you") : "Nothing waiting on you";
+  document.getElementById("pipelineFlagsList").innerHTML = items.length ? items.map(i => `
+    <div class="record-row" data-pipeline-id="${escapeHtml(i.clientId)}">
+      <div>
+        <div class="rr-title">${escapeHtml(i.brand)}</div>
+        <div class="rr-meta">${escapeHtml(i.reason)} · ${escapeHtml(i.stage)}</div>
+      </div>
+      <div class="rr-right">
+        <span class="pill ${i.days >= 3 ? "gap" : "ok"}">${i.days === 0 ? "Today" : i.days + (i.days === 1 ? " day" : " days")}</span>
+      </div>
+    </div>`).join("") : '<div class="empty-state">Nothing from the Client Pipeline.</div>';
+}
+document.getElementById("pipelineFlagsList").addEventListener("click", (e) => {
+  const row = e.target.closest("[data-pipeline-id]");
+  if (row) window.open(PIPELINE_APP + "#client/" + encodeURIComponent(row.dataset.pipelineId), "_blank", "noopener");
+});
+setInterval(() => { if (appUnlocked) loadPipelineFlags(); }, 60000);
+
 // ---------- shared helpers ----------
 function escapeHtml(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1222,6 +1281,7 @@ function renderAll() {
   renderCalendar();
  
   renderDirectorAttention();
+  renderPipelineFlags();
   renderCommunications();
   renderProduction();
   renderDeliveries();
@@ -3234,6 +3294,7 @@ let pendingManagerLogin = false;
 // gate (further down) — both end up at the same "now a Manager" state.
 function becomeManager() {
   currentTier = "Manager";
+  setTimeout(loadPipelineFlags, 0);
   document.getElementById("mgrBadge").style.display = "inline-block";
   document.getElementById("adminNavItem").textContent = "Exit Manager";
   document.getElementById("tabbarAdminLabel").textContent = "Exit";
